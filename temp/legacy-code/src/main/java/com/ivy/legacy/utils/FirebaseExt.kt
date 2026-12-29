@@ -1,6 +1,8 @@
 package com.ivy.legacy.utils
 
-import com.google.firebase.crashlytics.FirebaseCrashlytics
+import android.util.Log
+
+private const val TAG = "Wallety"
 
 fun sendToCrashlytics(
     msg: String
@@ -11,14 +13,11 @@ fun sendToCrashlytics(
 fun Exception.sendToCrashlytics(
     clarification: String? = null
 ) {
-    clarification?.let {
-        logToCrashlytics("Log: $it")
-    }
-    FirebaseCrashlytics.getInstance().recordException(this)
+    Log.e(TAG, clarification ?: "Error", this)
 }
 
 fun logToCrashlytics(msg: String) {
-    FirebaseCrashlytics.getInstance().log(msg)
+    Log.d(TAG, msg)
 }
 
 class DeveloperException(msg: String) : Exception(msg)

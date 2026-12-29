@@ -157,7 +157,6 @@ kotlin = [
 ]
 kotlin-android = [
     "kotlin-coroutines-android",
-    "kotlin-coroutines-googleplay-temp",
 ]
 arrow = [
     "arrowkt-core",
