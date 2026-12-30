@@ -3,7 +3,7 @@ name: APK
 on:
   push:
     branches:
-      - cleanup
+      - invoice
 
 permissions:
   contents: write
@@ -15,12 +15,12 @@ jobs:
       - name: Checkout GIT
         uses: actions/checkout@v4
 
-      - name: Apply cleanup changes
+      - name: Apply invoice feature
         run: |
-          if [ -f cleanup.patch ]; then
-            git apply --index cleanup.patch
-            git rm -q cleanup.patch
-            git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -qm "Remove Firebase, Google Play libraries and location permission"
+          if [ -f invoice.patch ]; then
+            git apply --index invoice.patch
+            git rm -q invoice.patch
+            git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -qm "Add invoice photo feature"
           fi
 
       - name: Setup Java
@@ -32,13 +32,16 @@ jobs:
       - name: Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Test invoice calculations
+        run: ./gradlew :feature:edit-transaction:testDebugUnitTest --tests "com.ivy.transaction.invoice.InvoiceMathTest"
+
       - name: Build Demo APK
         run: ./gradlew assembleDemo
 
       - name: Upload APK to Github Actions
         uses: actions/upload-artifact@v4
         with:
-          name: Wallety-Cleanup-APK
+          name: Wallety-Invoice-APK
           path: app/build/outputs/apk/demo/app-demo.apk
 
       - name: Save the changes to the branch
