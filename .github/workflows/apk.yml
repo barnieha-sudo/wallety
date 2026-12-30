@@ -3,7 +3,7 @@ name: APK
 on:
   push:
     branches:
-      - invoice
+      - prices
 
 permissions:
   contents: write
@@ -15,12 +15,12 @@ jobs:
       - name: Checkout GIT
         uses: actions/checkout@v4
 
-      - name: Apply invoice feature
+      - name: Apply price history
         run: |
-          if [ -f invoice.patch ]; then
-            git apply --index invoice.patch
-            git rm -q invoice.patch
-            git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -qm "Add invoice photo feature"
+          if [ -f prices.patch ]; then
+            git apply --index prices.patch
+            git rm -q prices.patch
+            git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -qm "Add product details and price history"
           fi
 
       - name: Setup Java
@@ -33,7 +33,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Test invoice calculations
-        run: ./gradlew :feature:edit-transaction:testDebugUnitTest --tests "com.ivy.transaction.invoice.InvoiceMathTest"
+        run: ./gradlew :feature:edit-transaction:testDebugUnitTest --tests "com.ivy.transaction.invoice.*"
 
       - name: Build Demo APK
         run: ./gradlew assembleDemo
@@ -41,7 +41,7 @@ jobs:
       - name: Upload APK to Github Actions
         uses: actions/upload-artifact@v4
         with:
-          name: Wallety-Invoice-APK
+          name: Wallety-Prices-APK
           path: app/build/outputs/apk/demo/app-demo.apk
 
       - name: Save the changes to the branch
