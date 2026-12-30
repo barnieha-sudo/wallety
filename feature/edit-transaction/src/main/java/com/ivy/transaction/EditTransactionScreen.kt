@@ -19,6 +19,15 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.app.Activity
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Button
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
+import com.ivy.transaction.invoice.InvoiceActivity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.toArgb
@@ -640,6 +649,40 @@ private fun BoxWithConstraintsScope.UI(
             onTagOperation(EditTransactionViewEvent.TagEvent.OnTagSearch(it))
         }
     )
+
+    // Drawn last so it stays reachable while the amount keypad is open
+    if (screen.initialTransactionId == null &&
+        transactionType == TransactionType.EXPENSE &&
+        !chooseCategoryModalVisible &&
+        !tagModelVisible &&
+        !descriptionModalVisible &&
+        categoryModalData == null &&
+        accountModalData == null &&
+        !LocalInspectionMode.current
+    ) {
+        InvoiceButton(Modifier.align(Alignment.TopCenter))
+    }
+}
+
+@Composable
+private fun InvoiceButton(modifier: Modifier) {
+    val context = LocalContext.current
+    val nav = navigation()
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            nav.back()
+        }
+    }
+    Button(
+        modifier = modifier
+            .statusBarsPadding()
+            .padding(top = 80.dp),
+        onClick = { launcher.launch(Intent(context, InvoiceActivity::class.java)) }
+    ) {
+        Text("📷 تصوير فاتورة")
+    }
 }
 
 private fun shouldFocusCategory(
