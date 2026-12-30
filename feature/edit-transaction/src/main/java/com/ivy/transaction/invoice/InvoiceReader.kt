@@ -19,12 +19,16 @@ data class ReadItem(
     val unit: String,
     val packageSize: Double,
     val category: String,
+    val product: String,
+    val type: String,
+    val brand: String,
 )
 
 data class ReadInvoice(
     val items: List<ReadItem>,
     val printedTotal: Double?,
     val date: String,
+    val shop: String,
 )
 
 object InvoiceReader {
@@ -49,11 +53,18 @@ object InvoiceReader {
         return out.toByteArray()
     }
 
-    fun read(jpeg: ByteArray, apiKey: String, model: String, categories: List<String>): ReadInvoice {
+    fun read(
+        jpeg: ByteArray,
+        apiKey: String,
+        model: String,
+        categories: List<String>,
+        products: List<String>,
+        brands: List<String>,
+    ): ReadInvoice {
         val prompt = """
             This is a photo of a shop receipt, usually in Arabic. Return JSON only:
-            {"items":[{"name":"","quantity":0,"total":0,"unit":"","package_size":0,"category":""}],
-             "total":0,"date":""}
+            {"items":[{"name":"","quantity":0,"total":0,"unit":"","package_size":0,"category":"","product":"","type":"","brand":""}],
+             "total":0,"date":"","shop":""}
             Rules:
             - One item per receipt line. A name may wrap over several printed lines; join it.
             - Keep names exactly as printed. Numbers are plain numbers without separators.
@@ -63,6 +74,11 @@ object InvoiceReader {
               Goods sold by weight (fractional quantity) -> "kg", 1.
               Mixed offers or unknown size -> "", 0. Never guess.
             - "category" is one of this list, or "" if none fits: ${JSONArray(categories)}
+            - "product" is the generic Arabic name of the goods (معكرونة), "type" the variety (سباكيتي),
+              "brand" the manufacturer (دولامي). Use "" when the receipt does not show it. Never guess a brand.
+            - Reuse these spellings when they mean the same thing.
+              Products: ${JSONArray(products)} Brands: ${JSONArray(brands)}
+            - "shop" is the shop name printed at the top, or "".
             - "date" is "yyyy-MM-dd HH:mm" or "".
         """.trimIndent()
 
@@ -101,6 +117,9 @@ object InvoiceReader {
         }
     }
 
+    // optString turns a JSON null into the word "null"
+    private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key).trim()
+
     private fun parse(response: String): ReadInvoice {
         val parts = JSONObject(response).getJSONArray("candidates").getJSONObject(0)
             .getJSONObject("content").getJSONArray("parts")
@@ -119,12 +138,16 @@ object InvoiceReader {
                 unit = item.optString("unit"),
                 packageSize = item.optDouble("package_size", 0.0).takeIf(Double::isFinite) ?: 0.0,
                 category = item.optString("category"),
+                product = item.text("product"),
+                type = item.text("type"),
+                brand = item.text("brand"),
             )
         }
         return ReadInvoice(
             items = items,
             printedTotal = json.optDouble("total", 0.0).takeIf { it > 0 },
-            date = json.optString("date"),
+            date = json.text("date"),
+            shop = json.text("shop"),
         )
     }
 }

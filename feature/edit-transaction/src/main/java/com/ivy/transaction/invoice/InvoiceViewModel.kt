@@ -39,7 +39,12 @@ data class InvoiceRow(
     val unit: String = "",
     val packageSize: Double = 0.0,
     val categoryId: CategoryId? = null,
+    val product: String = "",
+    val type: String = "",
+    val brand: String = "",
 )
+
+private const val MAX_HINTS = 80
 
 @HiltViewModel
 class InvoiceViewModel @Inject constructor(
@@ -54,6 +59,9 @@ class InvoiceViewModel @Inject constructor(
     var categories by mutableStateOf(emptyList<Category>())
         private set
     var account by mutableStateOf<Account?>(null)
+    var shop by mutableStateOf("")
+    var history by mutableStateOf(emptyList<PriceRecord>())
+        private set
     var printedTotal by mutableStateOf<Double?>(null)
         private set
     var invoiceTime by mutableStateOf<LocalDateTime?>(null)
@@ -67,11 +75,24 @@ class InvoiceViewModel @Inject constructor(
         viewModelScope.launch {
             accounts = accountRepository.findAll()
             categories = categoryRepository.findAll()
+            history = transactionRepository.findAll().filterIsInstance<Expense>().mapNotNull {
+                PriceBook.parse(it.title?.value, it.description?.value, it.value.asset.code, it.time)
+            }
         }
     }
 
     val sum: Double
         get() = rows.sumOf { InvoiceMath.parseNumber(it.total) ?: 0.0 }
+
+    /** Saved values, most used first. */
+    fun suggestions(field: (PriceRecord) -> String): List<String> = history
+        .map(field)
+        .filter { it.isNotBlank() }
+        .groupingBy { it }
+        .eachCount()
+        .entries
+        .sortedByDescending { it.value }
+        .map { it.key }
 
     fun update(row: InvoiceRow) {
         val index = rows.indexOfFirst { it.id == row.id }
@@ -84,16 +105,22 @@ class InvoiceViewModel @Inject constructor(
         message = null
         val app = context.applicationContext
         val names = categories.map { it.name.value }
+        val products = suggestions { it.product }.take(MAX_HINTS)
+        val brands = suggestions { it.brand }.take(MAX_HINTS)
         viewModelScope.launch {
             try {
                 val invoice = withContext(Dispatchers.IO) {
                     val jpeg = InvoiceReader.loadJpeg(app.contentResolver, uri)
-                    InvoiceReader.read(jpeg, apiKey, model, names)
+                    InvoiceReader.read(jpeg, apiKey, model, names, products, brands)
                 }
                 rows.clear()
                 rows.addAll(
                     invoice.items.map { item ->
+                        val known = PriceBook.remembered(history, item.name)
                         InvoiceRow(
+                            product = known?.product ?: item.product,
+                            type = known?.type ?: item.type,
+                            brand = known?.brand ?: item.brand,
                             name = item.name,
                             quantity = InvoiceMath.format(item.quantity),
                             total = InvoiceMath.format(item.total),
@@ -104,6 +131,7 @@ class InvoiceViewModel @Inject constructor(
                     }
                 )
                 printedTotal = invoice.printedTotal
+                shop = invoice.shop
                 invoiceTime = parseTime(invoice.date)
                 if (rows.isEmpty()) message = "ما قدرت أقرأ أي مادة. جرّب صورة أوضح."
             } catch (e: Exception) {
@@ -153,14 +181,21 @@ class InvoiceViewModel @Inject constructor(
         val amount = PositiveDouble.from(total).getOrNull() ?: return null
         val unitPrice = InvoiceMath.unitPrice(total, quantity) ?: return null
         val name = row.name.trim().ifEmpty { return null }
-        val title = "$name (${InvoiceMath.format(quantity)} × ${InvoiceMath.format(unitPrice)})"
-        val details = InvoiceMath.pricePerUnit(total, quantity, row.packageSize)?.let {
-            "سعر ${unitLabel(row.unit)}: ${InvoiceMath.format(it)}"
-        }
+        val label = PriceBook.displayName(name, row.product, row.type, row.brand)
+        val title = "$label (${InvoiceMath.format(quantity)} × ${InvoiceMath.format(unitPrice)})"
+        val details = PriceBook.description(
+            name = name,
+            product = row.product,
+            type = row.type,
+            brand = row.brand,
+            shop = shop,
+            unit = row.unit,
+            perUnit = InvoiceMath.pricePerUnit(total, quantity, row.packageSize),
+        )
         return Expense(
             id = TransactionId(UUID.randomUUID()),
             title = NotBlankTrimmedString.from(title).getOrNull(),
-            description = details?.let { NotBlankTrimmedString.from(it).getOrNull() },
+            description = NotBlankTrimmedString.from(details).getOrNull(),
             category = row.categoryId,
             time = time,
             settled = true,
@@ -175,11 +210,4 @@ class InvoiceViewModel @Inject constructor(
             account = account.id,
         )
     }
-}
-
-fun unitLabel(unit: String): String = when (unit) {
-    "kg" -> "الكيلو"
-    "l" -> "اللتر"
-    "piece" -> "القطعة"
-    else -> "الوحدة"
 }
