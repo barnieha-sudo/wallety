@@ -1,0 +1,602 @@
+diff --git a/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceActivity.kt b/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceActivity.kt
+index 9cbaf2e..5541d01 100644
+--- a/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceActivity.kt
++++ b/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceActivity.kt
+@@ -45,6 +45,12 @@ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.saveable.rememberSaveable
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Alignment
++import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.lazy.items
++import androidx.compose.ui.focus.onFocusChanged
++import java.time.ZoneId
++import kotlin.math.abs
++import kotlin.math.roundToInt
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalLayoutDirection
+@@ -75,7 +81,11 @@ class InvoiceActivity : ComponentActivity() {
+             MaterialTheme(if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                     Surface(Modifier.fillMaxSize()) {
+-                        InvoiceScreen(viewModel, onClose = ::finish) { count ->
++                        var showPrices by rememberSaveable { mutableStateOf(false) }
++                        if (showPrices) {
++                            BackHandler { showPrices = false }
++                            PricesScreen(viewModel) { showPrices = false }
++                        } else InvoiceScreen(viewModel, onClose = ::finish, onPrices = { showPrices = true }) { count ->
+                             Toast.makeText(this, "انحفظ $count مصروف", Toast.LENGTH_LONG).show()
+                             setResult(RESULT_OK)
+                             finish()
+@@ -88,7 +98,12 @@ class InvoiceActivity : ComponentActivity() {
+ }
+ 
+ @Composable
+-private fun InvoiceScreen(vm: InvoiceViewModel, onClose: () -> Unit, onSaved: (Int) -> Unit) {
++private fun InvoiceScreen(
++    vm: InvoiceViewModel,
++    onClose: () -> Unit,
++    onPrices: () -> Unit,
++    onSaved: (Int) -> Unit,
++) {
+     val context = LocalContext.current
+     val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+     var apiKey by remember { mutableStateOf(prefs.getString(PREF_KEY, "").orEmpty()) }
+@@ -151,6 +166,10 @@ private fun InvoiceScreen(vm: InvoiceViewModel, onClose: () -> Unit, onSaved: (I
+             }
+             if (vm.busy) CircularProgressIndicator(Modifier.padding(8.dp))
+             vm.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
++            OutlinedButton(onClick = onPrices, modifier = Modifier.fillMaxWidth()) { Text("سجل الأسعار") }
++            if (vm.rows.isNotEmpty()) {
++                SuggestField("المحل", vm.shop, vm.suggestions { it.shop }, Modifier.fillMaxWidth()) { vm.shop = it }
++            }
+         }
+ 
+         itemsIndexed(vm.rows, key = { _, row -> row.id }) { index, row ->
+@@ -171,9 +190,21 @@ private fun RowCard(vm: InvoiceViewModel, index: Int, row: InvoiceRow) {
+             OutlinedTextField(
+                 value = row.name,
+                 onValueChange = { vm.update(row.copy(name = it)) },
+-                label = { Text("المادة ${index + 1}") },
++                label = { Text("السطر ${index + 1} بالفاتورة") },
+                 modifier = Modifier.fillMaxWidth(),
+             )
++            SuggestField("المادة", row.product, vm.suggestions { it.product }, Modifier.fillMaxWidth()) {
++                vm.update(row.copy(product = it))
++            }
++            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                SuggestField("النوع", row.type, vm.suggestions { it.type }, Modifier.weight(1f)) {
++                    vm.update(row.copy(type = it))
++                }
++                SuggestField("الشركة", row.brand, vm.suggestions { it.brand }, Modifier.weight(1f)) {
++                    vm.update(row.copy(brand = it))
++                }
++            }
++            SizeFields(row, vm::update)
+             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                 NumberField("الكمية", row.quantity, Modifier.weight(1f)) { vm.update(row.copy(quantity = it)) }
+                 NumberField("الإجمالي", row.total, Modifier.weight(1f)) { vm.update(row.copy(total = it)) }
+@@ -183,7 +214,7 @@ private fun RowCard(vm: InvoiceViewModel, index: Int, row: InvoiceRow) {
+             if (total != null && quantity != null) {
+                 InvoiceMath.unitPrice(total, quantity)?.let { Text("سعر الواحدة: ${InvoiceMath.format(it)}") }
+                 InvoiceMath.pricePerUnit(total, quantity, row.packageSize)?.let {
+-                    Text("سعر ${unitLabel(row.unit)}: ${InvoiceMath.format(it)}")
++                    Text("سعر ${PriceBook.unitLabel(row.unit)}: ${InvoiceMath.format(it)}")
+                 }
+             }
+             Row(verticalAlignment = Alignment.CenterVertically) {
+@@ -233,6 +264,118 @@ private fun Summary(vm: InvoiceViewModel, onSaved: (Int) -> Unit) {
+     }
+ }
+ 
++@Composable
++private fun SizeFields(row: InvoiceRow, onChange: (InvoiceRow) -> Unit) {
++    var size by remember(row.id) {
++        mutableStateOf(if (row.packageSize > 0) InvoiceMath.format(row.packageSize) else "")
++    }
++    val units = listOf("kg", "l", "piece")
++    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
++        NumberField("حجم العبوة", size, Modifier.weight(1f)) {
++            size = it
++            onChange(row.copy(packageSize = InvoiceMath.parseNumber(it) ?: 0.0))
++        }
++        Picker(
++            title = "الوحدة",
++            selected = units.firstOrNull { it == row.unit }?.let(::unitName),
++            options = units.map(::unitName),
++            modifier = Modifier.weight(1f),
++        ) { onChange(row.copy(unit = units[it])) }
++    }
++}
++
++private fun unitName(unit: String) = when (unit) {
++    "kg" -> "كيلو"
++    "l" -> "لتر"
++    else -> "قطعة"
++}
++
++@Composable
++private fun SuggestField(
++    label: String,
++    value: String,
++    options: List<String>,
++    modifier: Modifier,
++    onChange: (String) -> Unit,
++) {
++    var focused by remember { mutableStateOf(false) }
++    Column(modifier) {
++        OutlinedTextField(
++            value = value,
++            onValueChange = onChange,
++            label = { Text(label) },
++            singleLine = true,
++            modifier = Modifier
++                .fillMaxWidth()
++                .onFocusChanged { focused = it.isFocused },
++        )
++        if (focused) {
++            val typed = PriceBook.normalize(value)
++            options.filter { it != value && PriceBook.normalize(it).contains(typed) }
++                .take(4)
++                .forEach { option -> TextButton(onClick = { onChange(option) }) { Text(option) } }
++        }
++    }
++}
++
++@Composable
++private fun PricesScreen(vm: InvoiceViewModel, onBack: () -> Unit) {
++    var query by rememberSaveable { mutableStateOf("") }
++    val groups = remember(query, vm.history) {
++        PriceBook.groups(vm.history.filter { PriceBook.matches(it, query) })
++    }
++    val date = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneId.systemDefault()) }
++    LazyColumn(
++        modifier = Modifier
++            .fillMaxSize()
++            .statusBarsPadding()
++            .navigationBarsPadding()
++            .imePadding()
++            .padding(horizontal = 16.dp),
++        verticalArrangement = Arrangement.spacedBy(8.dp),
++    ) {
++        item {
++            Row(verticalAlignment = Alignment.CenterVertically) {
++                Text("سجل الأسعار", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
++                TextButton(onClick = onBack) { Text("رجوع") }
++            }
++            OutlinedTextField(
++                value = query,
++                onValueChange = { query = it },
++                label = { Text("ابحث: معكرونة، زيت، دولامي...") },
++                singleLine = true,
++                modifier = Modifier.fillMaxWidth(),
++            )
++            if (groups.isEmpty()) Text("ما في أسعار محفوظة بهالاسم.")
++        }
++        items(groups) { group ->
++            val latest = group.latest
++            // Only meaningful between items that share a unit and a currency
++            val comparable = groups.filter { it.latest.unit == latest.unit && it.latest.asset == latest.asset }
++            val cheapest = query.isNotBlank() && comparable.size > 1 && comparable.first() == group
++            Card(Modifier.fillMaxWidth()) {
++                Column(Modifier.padding(12.dp)) {
++                    Text(
++                        PriceBook.displayName(latest.name, latest.product, latest.type, latest.brand),
++                        style = MaterialTheme.typography.titleMedium,
++                    )
++                    Text(
++                        "آخر سعر ${PriceBook.unitLabel(latest.unit)}: " +
++                            "${InvoiceMath.format(latest.price)} ${latest.asset}"
++                    )
++                    if (cheapest) Text("✅ الأرخص بين نتائج البحث", color = MaterialTheme.colorScheme.primary)
++                    group.change?.takeIf { abs(it) >= 0.5 }?.let {
++                        Text((if (it > 0) "▲ غلي " else "▼ رخص ") + "${abs(it).roundToInt()}%")
++                    }
++                    group.history.take(10).forEach {
++                        Text("${date.format(it.time)}  •  ${InvoiceMath.format(it.price)}  ${it.shop}")
++                    }
++                }
++            }
++        }
++    }
++}
++
+ @Composable
+ private fun NumberField(label: String, value: String, modifier: Modifier, onChange: (String) -> Unit) {
+     OutlinedTextField(
+diff --git a/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceReader.kt b/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceReader.kt
+index ee97e05..b2cc26b 100644
+--- a/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceReader.kt
++++ b/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceReader.kt
+@@ -19,12 +19,16 @@ data class ReadItem(
+     val unit: String,
+     val packageSize: Double,
+     val category: String,
++    val product: String,
++    val type: String,
++    val brand: String,
+ )
+ 
+ data class ReadInvoice(
+     val items: List<ReadItem>,
+     val printedTotal: Double?,
+     val date: String,
++    val shop: String,
+ )
+ 
+ object InvoiceReader {
+@@ -49,11 +53,18 @@ object InvoiceReader {
+         return out.toByteArray()
+     }
+ 
+-    fun read(jpeg: ByteArray, apiKey: String, model: String, categories: List<String>): ReadInvoice {
++    fun read(
++        jpeg: ByteArray,
++        apiKey: String,
++        model: String,
++        categories: List<String>,
++        products: List<String>,
++        brands: List<String>,
++    ): ReadInvoice {
+         val prompt = """
+             This is a photo of a shop receipt, usually in Arabic. Return JSON only:
+-            {"items":[{"name":"","quantity":0,"total":0,"unit":"","package_size":0,"category":""}],
+-             "total":0,"date":""}
++            {"items":[{"name":"","quantity":0,"total":0,"unit":"","package_size":0,"category":"","product":"","type":"","brand":""}],
++             "total":0,"date":"","shop":""}
+             Rules:
+             - One item per receipt line. A name may wrap over several printed lines; join it.
+             - Keep names exactly as printed. Numbers are plain numbers without separators.
+@@ -63,6 +74,11 @@ object InvoiceReader {
+               Goods sold by weight (fractional quantity) -> "kg", 1.
+               Mixed offers or unknown size -> "", 0. Never guess.
+             - "category" is one of this list, or "" if none fits: ${JSONArray(categories)}
++            - "product" is the generic Arabic name of the goods (معكرونة), "type" the variety (سباكيتي),
++              "brand" the manufacturer (دولامي). Use "" when the receipt does not show it. Never guess a brand.
++            - Reuse these spellings when they mean the same thing.
++              Products: ${JSONArray(products)} Brands: ${JSONArray(brands)}
++            - "shop" is the shop name printed at the top, or "".
+             - "date" is "yyyy-MM-dd HH:mm" or "".
+         """.trimIndent()
+ 
+@@ -101,6 +117,9 @@ object InvoiceReader {
+         }
+     }
+ 
++    // optString turns a JSON null into the word "null"
++    private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key).trim()
++
+     private fun parse(response: String): ReadInvoice {
+         val parts = JSONObject(response).getJSONArray("candidates").getJSONObject(0)
+             .getJSONObject("content").getJSONArray("parts")
+@@ -119,12 +138,16 @@ object InvoiceReader {
+                 unit = item.optString("unit"),
+                 packageSize = item.optDouble("package_size", 0.0).takeIf(Double::isFinite) ?: 0.0,
+                 category = item.optString("category"),
++                product = item.text("product"),
++                type = item.text("type"),
++                brand = item.text("brand"),
+             )
+         }
+         return ReadInvoice(
+             items = items,
+             printedTotal = json.optDouble("total", 0.0).takeIf { it > 0 },
+-            date = json.optString("date"),
++            date = json.text("date"),
++            shop = json.text("shop"),
+         )
+     }
+ }
+diff --git a/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceViewModel.kt b/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceViewModel.kt
+index ad1e122..cbc4ec5 100644
+--- a/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceViewModel.kt
++++ b/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/InvoiceViewModel.kt
+@@ -39,8 +39,13 @@ data class InvoiceRow(
+     val unit: String = "",
+     val packageSize: Double = 0.0,
+     val categoryId: CategoryId? = null,
++    val product: String = "",
++    val type: String = "",
++    val brand: String = "",
+ )
+ 
++private const val MAX_HINTS = 80
++
+ @HiltViewModel
+ class InvoiceViewModel @Inject constructor(
+     private val accountRepository: AccountRepository,
+@@ -54,6 +59,9 @@ class InvoiceViewModel @Inject constructor(
+     var categories by mutableStateOf(emptyList<Category>())
+         private set
+     var account by mutableStateOf<Account?>(null)
++    var shop by mutableStateOf("")
++    var history by mutableStateOf(emptyList<PriceRecord>())
++        private set
+     var printedTotal by mutableStateOf<Double?>(null)
+         private set
+     var invoiceTime by mutableStateOf<LocalDateTime?>(null)
+@@ -67,12 +75,25 @@ class InvoiceViewModel @Inject constructor(
+         viewModelScope.launch {
+             accounts = accountRepository.findAll()
+             categories = categoryRepository.findAll()
++            history = transactionRepository.findAll().filterIsInstance<Expense>().mapNotNull {
++                PriceBook.parse(it.title?.value, it.description?.value, it.value.asset.code, it.time)
++            }
+         }
+     }
+ 
+     val sum: Double
+         get() = rows.sumOf { InvoiceMath.parseNumber(it.total) ?: 0.0 }
+ 
++    /** Saved values, most used first. */
++    fun suggestions(field: (PriceRecord) -> String): List<String> = history
++        .map(field)
++        .filter { it.isNotBlank() }
++        .groupingBy { it }
++        .eachCount()
++        .entries
++        .sortedByDescending { it.value }
++        .map { it.key }
++
+     fun update(row: InvoiceRow) {
+         val index = rows.indexOfFirst { it.id == row.id }
+         if (index >= 0) rows[index] = row
+@@ -84,16 +105,22 @@ class InvoiceViewModel @Inject constructor(
+         message = null
+         val app = context.applicationContext
+         val names = categories.map { it.name.value }
++        val products = suggestions { it.product }.take(MAX_HINTS)
++        val brands = suggestions { it.brand }.take(MAX_HINTS)
+         viewModelScope.launch {
+             try {
+                 val invoice = withContext(Dispatchers.IO) {
+                     val jpeg = InvoiceReader.loadJpeg(app.contentResolver, uri)
+-                    InvoiceReader.read(jpeg, apiKey, model, names)
++                    InvoiceReader.read(jpeg, apiKey, model, names, products, brands)
+                 }
+                 rows.clear()
+                 rows.addAll(
+                     invoice.items.map { item ->
++                        val known = PriceBook.remembered(history, item.name)
+                         InvoiceRow(
++                            product = known?.product ?: item.product,
++                            type = known?.type ?: item.type,
++                            brand = known?.brand ?: item.brand,
+                             name = item.name,
+                             quantity = InvoiceMath.format(item.quantity),
+                             total = InvoiceMath.format(item.total),
+@@ -104,6 +131,7 @@ class InvoiceViewModel @Inject constructor(
+                     }
+                 )
+                 printedTotal = invoice.printedTotal
++                shop = invoice.shop
+                 invoiceTime = parseTime(invoice.date)
+                 if (rows.isEmpty()) message = "ما قدرت أقرأ أي مادة. جرّب صورة أوضح."
+             } catch (e: Exception) {
+@@ -153,14 +181,21 @@ class InvoiceViewModel @Inject constructor(
+         val amount = PositiveDouble.from(total).getOrNull() ?: return null
+         val unitPrice = InvoiceMath.unitPrice(total, quantity) ?: return null
+         val name = row.name.trim().ifEmpty { return null }
+-        val title = "$name (${InvoiceMath.format(quantity)} × ${InvoiceMath.format(unitPrice)})"
+-        val details = InvoiceMath.pricePerUnit(total, quantity, row.packageSize)?.let {
+-            "سعر ${unitLabel(row.unit)}: ${InvoiceMath.format(it)}"
+-        }
++        val label = PriceBook.displayName(name, row.product, row.type, row.brand)
++        val title = "$label (${InvoiceMath.format(quantity)} × ${InvoiceMath.format(unitPrice)})"
++        val details = PriceBook.description(
++            name = name,
++            product = row.product,
++            type = row.type,
++            brand = row.brand,
++            shop = shop,
++            unit = row.unit,
++            perUnit = InvoiceMath.pricePerUnit(total, quantity, row.packageSize),
++        )
+         return Expense(
+             id = TransactionId(UUID.randomUUID()),
+             title = NotBlankTrimmedString.from(title).getOrNull(),
+-            description = details?.let { NotBlankTrimmedString.from(it).getOrNull() },
++            description = NotBlankTrimmedString.from(details).getOrNull(),
+             category = row.categoryId,
+             time = time,
+             settled = true,
+@@ -176,10 +211,3 @@ class InvoiceViewModel @Inject constructor(
+         )
+     }
+ }
+-
+-fun unitLabel(unit: String): String = when (unit) {
+-    "kg" -> "الكيلو"
+-    "l" -> "اللتر"
+-    "piece" -> "القطعة"
+-    else -> "الوحدة"
+-}
+diff --git a/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/PriceBook.kt b/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/PriceBook.kt
+new file mode 100644
+index 0000000..3a6aaa6
+--- /dev/null
++++ b/feature/edit-transaction/src/main/java/com/ivy/transaction/invoice/PriceBook.kt
+@@ -0,0 +1,125 @@
++package com.ivy.transaction.invoice
++
++import java.time.Instant
++
++/**
++ * Product details are kept as "key: value" lines in the expense description,
++ * so they are part of the normal backup and need no database change.
++ */
++data class PriceRecord(
++    val name: String,
++    val product: String,
++    val type: String,
++    val brand: String,
++    val shop: String,
++    /** "kg", "l", "piece", "" or [PriceBook.PACKAGE] when the size is unknown. */
++    val unit: String,
++    val price: Double,
++    val asset: String,
++    val time: Instant,
++)
++
++data class PriceGroup(val history: List<PriceRecord>) {
++    val latest: PriceRecord get() = history.first()
++
++    /** Change in percent compared with the previous purchase. */
++    val change: Double?
++        get() = history.getOrNull(1)?.price?.takeIf { it > 0 }
++            ?.let { (latest.price - it) / it * 100 }
++}
++
++object PriceBook {
++    const val PACKAGE = "package"
++
++    private const val PRODUCT = "المادة"
++    private const val TYPE = "النوع"
++    private const val BRAND = "الشركة"
++    private const val SHOP = "المحل"
++    private const val RAW = "الاسم بالفاتورة"
++    private val TITLE = Regex("""^(.*) \(([0-9.]+) × ([0-9.]+)\)$""")
++
++    fun unitLabel(unit: String): String = when (unit) {
++        "kg" -> "الكيلو"
++        "l" -> "اللتر"
++        "piece" -> "القطعة"
++        PACKAGE -> "العبوة"
++        else -> "الوحدة"
++    }
++
++    fun displayName(name: String, product: String, type: String, brand: String): String {
++        if (product.isBlank()) return name.trim()
++        val base = listOf(product.trim(), type.trim()).filter { it.isNotEmpty() }.joinToString(" ")
++        return if (brand.isBlank()) base else "$base - ${brand.trim()}"
++    }
++
++    @Suppress("LongParameterList")
++    fun description(
++        name: String,
++        product: String,
++        type: String,
++        brand: String,
++        shop: String,
++        unit: String,
++        perUnit: Double?,
++    ): String = buildList {
++        if (perUnit != null) add("سعر ${unitLabel(unit)}: ${InvoiceMath.format(perUnit)}")
++        listOf(PRODUCT to product, TYPE to type, BRAND to brand, SHOP to shop, RAW to name)
++            .filter { it.second.isNotBlank() }
++            .forEach { add("${it.first}: ${it.second.trim().replace('\n', ' ')}") }
++    }.joinToString("\n")
++
++    fun parse(title: String?, description: String?, asset: String, time: Instant): PriceRecord? {
++        val match = TITLE.matchEntire(title.orEmpty()) ?: return null
++        val fields = description.orEmpty().lines()
++            .filter { it.contains(": ") }
++            .associate { it.substringBefore(": ") to it.substringAfter(": ") }
++        val unit = listOf("kg", "l", "piece", "").firstOrNull { "سعر ${unitLabel(it)}" in fields }
++        val price = if (unit != null) {
++            InvoiceMath.parseNumber(fields.getValue("سعر ${unitLabel(unit)}"))
++        } else {
++            match.groupValues[3].toDoubleOrNull()
++        } ?: return null
++        return PriceRecord(
++            name = fields[RAW] ?: match.groupValues[1],
++            product = fields[PRODUCT].orEmpty(),
++            type = fields[TYPE].orEmpty(),
++            brand = fields[BRAND].orEmpty(),
++            shop = fields[SHOP].orEmpty(),
++            unit = unit ?: PACKAGE,
++            price = price,
++            asset = asset,
++            time = time,
++        )
++    }
++
++    /** Makes "معكرونة" and "معكرونه" compare as equal. */
++    fun normalize(text: String): String = text.lowercase()
++        .replace(Regex("[\\u064B-\\u0652\\u0640]"), "")
++        .replace(Regex("[أإآ]"), "ا")
++        .replace('ة', 'ه')
++        .replace('ى', 'ي')
++        .trim()
++        .replace(Regex("\\s+"), " ")
++
++    fun matches(record: PriceRecord, query: String): Boolean {
++        val text = normalize(
++            listOf(record.name, record.product, record.type, record.brand, record.shop)
++                .joinToString(" ")
++        )
++        return normalize(query).split(" ").all { it in text }
++    }
++
++    /** The latest correction made for the same printed name. */
++    fun remembered(records: List<PriceRecord>, name: String): PriceRecord? = records
++        .filter { it.product.isNotBlank() && normalize(it.name) == normalize(name) }
++        .maxByOrNull { it.time }
++
++    fun groups(records: List<PriceRecord>): List<PriceGroup> = records
++        .groupBy {
++            listOf(displayName(it.name, it.product, it.type, it.brand), it.unit, it.asset)
++                .joinToString("|") { part -> normalize(part) }
++        }
++        .values
++        .map { group -> PriceGroup(group.sortedByDescending { it.time }) }
++        .sortedWith(compareBy({ it.latest.asset }, { it.latest.unit }, { it.latest.price }))
++}
+diff --git a/feature/edit-transaction/src/test/java/com/ivy/transaction/invoice/PriceBookTest.kt b/feature/edit-transaction/src/test/java/com/ivy/transaction/invoice/PriceBookTest.kt
+new file mode 100644
+index 0000000..3f7184e
+--- /dev/null
++++ b/feature/edit-transaction/src/test/java/com/ivy/transaction/invoice/PriceBookTest.kt
+@@ -0,0 +1,52 @@
++package com.ivy.transaction.invoice
++
++import io.kotest.matchers.shouldBe
++import org.junit.Test
++import java.time.Instant
++
++class PriceBookTest {
++    private val day1 = Instant.parse("2026-12-01T10:00:00Z")
++    private val day2 = Instant.parse("2026-12-20T10:00:00Z")
++
++    private fun record(price: Double, time: Instant): PriceRecord {
++        val description = PriceBook.description(
++            "معكرونة سباكيتي دولامي 1 كغ", "معكرونة", "سباكيتي", "دولامي", "المول", "kg", price
++        )
++        return PriceBook.parse(
++            "معكرونة سباكيتي - دولامي (1 × $price)".replace(".0)", ")"),
++            description,
++            "SYP",
++            time
++        )!!
++    }
++
++    @Test
++    fun `saves and reads back product details`() {
++        val result = record(133.76, day1)
++        result.product shouldBe "معكرونة"
++        result.brand shouldBe "دولامي"
++        result.unit shouldBe "kg"
++        result.price shouldBe 133.76
++        result.shop shouldBe "المول"
++    }
++
++    @Test
++    fun `reads expenses saved by the previous version`() {
++        val result = PriceBook.parse("زيت 1لتر (2 × 331.36)", null, "SYP", day1)!!
++        result.name shouldBe "زيت 1لتر"
++        result.unit shouldBe PriceBook.PACKAGE
++        result.price shouldBe 331.36
++        PriceBook.parse("غداء", null, "SYP", day1) shouldBe null
++    }
++
++    @Test
++    fun `searches and compares`() {
++        val records = listOf(record(100.0, day1), record(120.0, day2))
++        PriceBook.matches(records[0], "معكرونه دولامي") shouldBe true
++        PriceBook.matches(records[0], "زيت") shouldBe false
++        val group = PriceBook.groups(records).single()
++        group.latest.price shouldBe 120.0
++        group.change shouldBe 20.0
++        PriceBook.remembered(records, "معكرونه سباكيتي دولامي 1 كغ")?.brand shouldBe "دولامي"
++    }
++}
